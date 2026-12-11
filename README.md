@@ -45,9 +45,17 @@ Data by CoinGecko API — attribution is shown in the UI footer, the scout resul
 - All market data is Solana onchain data (network id `solana`): pools, reserves, and DEX buy/sell flow.
 - The scout screens newly created Solana pools and investigates their base mints.
 
+## Live demo
+
+**https://cyclone-crypto.github.io/mintscope/** — static demo running the same agent in your browser against CoinGecko's public GeckoTerminal API + Solana RPC (no key embedded; deep links: `?mint=<address>`, `?scout=1`). The local server mode additionally uses the CoinGecko Pro onchain API when `COINGECKO_API_KEY` is set.
+
+Demo video (75s): [docs/mintscope-demo.mp4](docs/mintscope-demo.mp4)
+
 ## Screenshots
 
-> Add 2–4 screenshots here before submitting: (1) investigation result with score + reasons, (2) evidence ledger + agent trace, (3) new-pool scout. See `docs/SCREENSHOTS.md`.
+![USDC investigation — score, reasons, agent trace, evidence ledger](docs/screenshots/1-usdc-investigation.png)
+![BONK investigation](docs/screenshots/2-bonk-investigation.png)
+![New-pool scout](docs/screenshots/3-new-pool-scout.png)
 
 ## Honest limitations
 
