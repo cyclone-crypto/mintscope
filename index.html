@@ -11,8 +11,8 @@ button{padding:14px 20px;border:0;border-radius:12px;background:var(--accent);co
 button.ghost{background:var(--card);border:1px solid var(--line);color:var(--text)}
 .chips{margin:12px 0;display:flex;gap:8px;flex-wrap:wrap}.chip{font-size:13px;padding:7px 12px;border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--muted);cursor:pointer}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-top:18px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px}
-.big{font-size:44px;font-weight:800}.muted{color:var(--muted)}table{width:100%;border-collapse:collapse;font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;min-width:0;overflow:hidden}
+.big{font-size:44px;font-weight:800}.muted{color:var(--muted)}table{width:100%;border-collapse:collapse;font-size:14px;table-layout:fixed}td{word-break:break-word}
 td,th{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 .pos{color:var(--green)}.neg{color:var(--red)}a{color:#9db4ff}.err{color:var(--red)}
 .mono{font-family:ui-monospace,monospace;font-size:12.5px;word-break:break-all}
@@ -31,6 +31,7 @@ footer{margin-top:34px;color:var(--muted);font-size:13px;line-height:1.6}
 <div id="out"></div>
 <footer>Data by CoinGecko API · Solana mainnet RPC. MintScope's score is computed by this app from the evidence shown — it is not a CoinGecko field and not financial advice. Built for the CoinGecko × Superteam “Long Tail” hackathon, AI Agents track.</footer>
 </div>
+<script src="agent-client.js"></script>
 <script>
 const $=s=>document.querySelector(s), out=$('#out');
 const fmt=(v,d=2)=>v==null?'—':Number(v).toLocaleString(undefined,{maximumFractionDigits:d});
@@ -38,8 +39,10 @@ const usd=v=>v==null?'—':'$'+fmt(v,v<1?6:0);
 async function investigate(mint){
  out.innerHTML='<p class="muted">Agent working: CoinGecko onchain → safety info → Solana RPC → scoring…</p>';
  try{
-  const r=await fetch('/api/investigate?mint='+encodeURIComponent(mint)); const d=await r.json();
-  if(!r.ok) throw new Error(d.error||r.status);
+  let d;
+  try{ const r=await fetch('/api/investigate?mint='+encodeURIComponent(mint));
+       if(!r.ok) throw new Error('no server'); d=await r.json(); }
+  catch(e){ d=await investigateClient(mint); }
   const m=d.metrics, col=d.score>=70?'var(--green)':d.score>=45?'var(--amber)':'var(--red)';
   out.innerHTML=`
   <div class="grid">
@@ -72,11 +75,15 @@ $('#go').onclick=()=>investigate($('#mint').value.trim());
 document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{$('#mint').value=c.dataset.mint;investigate(c.dataset.mint)});
 $('#scoutBtn').onclick=async()=>{
  out.innerHTML='<p class="muted">Scouting new Solana pools (reserve ≥ $5k, age ≤ 72h)…</p>';
- const d=await (await fetch('/api/scout')).json();
+ let d; try{ const r=await fetch('/api/scout'); if(!r.ok) throw 0; d=await r.json(); }
+ catch(e){ d=await scoutClient(); }
  out.innerHTML=`<div class="card"><h3>New-pool scout — ${d.count} pools pass filters</h3>
  <table><tr><th>Pool</th><th>Age</th><th>Reserve</th><th>24h vol</th><th>1h %</th><th></th></tr>
  ${d.rows.map(r=>`<tr><td>${r.name}<br><span class="mono muted">${r.baseMint||''}</span></td><td>${fmt(r.ageHours,1)}h</td><td>${usd(r.reserveUsd)}</td><td>${usd(r.volume24hUsd)}</td><td>${fmt(r.priceChange1h,1)}%</td>
  <td>${r.baseMint?`<button class="ghost" onclick="document.querySelector('#mint').value='${r.baseMint}';investigate('${r.baseMint}')">Investigate</button>`:''}</td></tr>`).join('')}
  </table><p class="muted">${d.attribution} · fetched ${d.fetchedAt}</p></div>`;
 };
+const q=new URLSearchParams(location.search);
+if(q.get('mint')){$('#mint').value=q.get('mint');investigate(q.get('mint'));}
+else if(q.get('scout')){$('#scoutBtn').click();}
 </script></body></html>
