@@ -221,7 +221,7 @@ const server = http.createServer(async (req, res) => {
     }
     const file = url.pathname === '/' ? 'public/index.html' : `public${url.pathname}`;
     const body = await readFile(path.join(root, file));
-    res.writeHead(200, { 'content-type': file.endsWith('.html') ? 'text/html' : 'application/octet-stream' });
+    res.writeHead(200, { 'content-type': file.endsWith('.html') ? 'text/html' : file.endsWith('.js') ? 'text/javascript' : 'application/octet-stream' });
     return res.end(body);
   } catch (e) {
     return json(e.code === 'ENOENT' ? 404 : 502, { error: e.message });
