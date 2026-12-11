@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MintScope — Solana Token Due-Diligence Agent</title>
+<style>
+:root{--bg:#0b0f17;--card:#141b28;--line:#24314a;--text:#e8eef8;--muted:#93a4bd;--green:#3ddc97;--amber:#ffb454;--red:#ff6b6b;--accent:#7c6cff}
+*{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,sans-serif;background:var(--bg);color:var(--text)}
+.wrap{max-width:1080px;margin:0 auto;padding:28px 18px 60px}
+h1{font-size:34px;margin:0}h1 span{color:var(--green)}.sub{color:var(--muted);margin:8px 0 22px;max-width:760px;line-height:1.55}
+.bar{display:flex;gap:10px;flex-wrap:wrap}.bar input{flex:1;min-width:280px;padding:14px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:15px}
+button{padding:14px 20px;border:0;border-radius:12px;background:var(--accent);color:#fff;font-weight:700;cursor:pointer}
+button.ghost{background:var(--card);border:1px solid var(--line);color:var(--text)}
+.chips{margin:12px 0;display:flex;gap:8px;flex-wrap:wrap}.chip{font-size:13px;padding:7px 12px;border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--muted);cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-top:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px}
+.big{font-size:44px;font-weight:800}.muted{color:var(--muted)}table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.pos{color:var(--green)}.neg{color:var(--red)}a{color:#9db4ff}.err{color:var(--red)}
+.mono{font-family:ui-monospace,monospace;font-size:12.5px;word-break:break-all}
+footer{margin-top:34px;color:var(--muted);font-size:13px;line-height:1.6}
+</style></head><body><div class="wrap">
+<h1>Mint<span>Scope</span></h1>
+<p class="sub">An autonomous due-diligence agent for Solana tokens. Paste a mint: the agent pulls CoinGecko onchain market + safety data, verifies mint/freeze authority and holder concentration directly on Solana mainnet, then writes a scored memo where <b>every number links to its source</b>.</p>
+<div class="bar"><input id="mint" placeholder="Solana mint address, e.g. EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v">
+<button id="go">Investigate</button><button class="ghost" id="scoutBtn">Scout new pools</button></div>
+<div class="chips">
+<span class="chip" data-mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v">USDC</span>
+<span class="chip" data-mint="So11111111111111111111111111111111111111112">Wrapped SOL</span>
+<span class="chip" data-mint="DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263">BONK</span>
+<span class="chip" data-mint="JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN">JUP</span>
+</div>
+<div id="out"></div>
+<footer>Data by CoinGecko API · Solana mainnet RPC. MintScope's score is computed by this app from the evidence shown — it is not a CoinGecko field and not financial advice. Built for the CoinGecko × Superteam “Long Tail” hackathon, AI Agents track.</footer>
+</div>
+<script>
+const $=s=>document.querySelector(s), out=$('#out');
+const fmt=(v,d=2)=>v==null?'—':Number(v).toLocaleString(undefined,{maximumFractionDigits:d});
+const usd=v=>v==null?'—':'$'+fmt(v,v<1?6:0);
+async function investigate(mint){
+ out.innerHTML='<p class="muted">Agent working: CoinGecko onchain → safety info → Solana RPC → scoring…</p>';
+ try{
+  const r=await fetch('/api/investigate?mint='+encodeURIComponent(mint)); const d=await r.json();
+  if(!r.ok) throw new Error(d.error||r.status);
+  const m=d.metrics, col=d.score>=70?'var(--green)':d.score>=45?'var(--amber)':'var(--red)';
+  out.innerHTML=`
+  <div class="grid">
+   <div class="card"><div class="muted">${d.token.name} (${d.token.symbol})</div>
+     <div class="big" style="color:${col}">${d.score}<span style="font-size:18px">/100</span></div>
+     <b style="color:${col}">${d.verdict}</b>
+     <p class="muted">Price ${usd(m.priceUsd)} · Liquidity ${usd(m.liquidityUsd)} · 24h volume ${usd(m.volume24hUsd)}<br>
+     GT Score ${fmt(m.gtScore,1)} · Holders ${fmt(m.holderCount,0)} · Top-10 ${fmt(m.top10HolderPct,1)}%<br>
+     Mint authority: ${m.mintAuthority?'ACTIVE':'revoked'} · Freeze: ${m.freezeAuthority?'ACTIVE':'revoked'}</p>
+     <p class="mono">${d.mint}</p><p class="muted">${d.dataMode} · Solana slot ${d.slot??'—'}</p></div>
+   <div class="card"><h3>Why this score</h3><table>${d.reasons.map(x=>`<tr><td class="${x.pts>=0?'pos':'neg'}">${x.pts>=0?'+':''}${x.pts}</td><td>${x.why}</td></tr>`).join('')}</table></div>
+   <div class="card"><h3>Agent trace</h3><table>${d.trace.map(t=>`<tr><td>${t.ok?'✅':'⚠️'}</td><td><b>${t.name}</b><br><span class="muted">${t.source} — ${t.detail}</span></td></tr>`).join('')}</table></div>
+  </div>
+  <div class="grid">
+   <div class="card"><h3>Evidence ledger</h3><table><tr><th>Fact</th><th>Value</th><th>Source</th></tr>
+   ${d.evidence.map(e=>`<tr><td>${e.label}</td><td>${typeof e.value==='number'?fmt(e.value,4):e.value}</td><td class="muted">${e.source}</td></tr>`).join('')}</table></div>
+   <div class="card"><h3>Top pools</h3><table><tr><th>Pool</th><th>Reserve</th><th>24h vol</th><th>24h %</th></tr>
+   ${d.pools.map(p=>`<tr><td>${p.name}<br><span class="mono muted">${p.address}</span></td><td>${usd(p.reserveUsd)}</td><td>${usd(p.volume24hUsd)}</td><td>${fmt(p.priceChange24h,1)}%</td></tr>`).join('')||'<tr><td>No pools</td></tr>'}</table>
+   <h3>Largest token accounts (Solana RPC)</h3><table>${d.topAccounts.map(a=>`<tr><td class="mono">${a.address}</td><td>${fmt(a.pct,2)}%</td></tr>`).join('')}</table></div>
+  </div>
+  <p><button class="ghost" onclick="copyMemo()">Copy memo (Markdown)</button></p>`;
+  window._memo=`# MintScope memo — ${d.token.name} (${d.token.symbol})\nMint: ${d.mint}\nScore: ${d.score}/100 — ${d.verdict}\n`+
+   d.reasons.map(x=>`- ${x.pts>=0?'+':''}${x.pts} ${x.why}`).join('\n')+
+   `\n\nEvidence:\n`+d.evidence.map(e=>`- ${e.label}: ${e.value} (${e.source})`).join('\n')+
+   `\n\n${d.attribution}. ${d.disclaimer}`;
+ }catch(e){out.innerHTML='<p class="err">'+e.message+'</p>'}
+}
+function copyMemo(){navigator.clipboard.writeText(window._memo||'');alert('Memo copied')}
+$('#go').onclick=()=>investigate($('#mint').value.trim());
+document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{$('#mint').value=c.dataset.mint;investigate(c.dataset.mint)});
+$('#scoutBtn').onclick=async()=>{
+ out.innerHTML='<p class="muted">Scouting new Solana pools (reserve ≥ $5k, age ≤ 72h)…</p>';
+ const d=await (await fetch('/api/scout')).json();
+ out.innerHTML=`<div class="card"><h3>New-pool scout — ${d.count} pools pass filters</h3>
+ <table><tr><th>Pool</th><th>Age</th><th>Reserve</th><th>24h vol</th><th>1h %</th><th></th></tr>
+ ${d.rows.map(r=>`<tr><td>${r.name}<br><span class="mono muted">${r.baseMint||''}</span></td><td>${fmt(r.ageHours,1)}h</td><td>${usd(r.reserveUsd)}</td><td>${usd(r.volume24hUsd)}</td><td>${fmt(r.priceChange1h,1)}%</td>
+ <td>${r.baseMint?`<button class="ghost" onclick="document.querySelector('#mint').value='${r.baseMint}';investigate('${r.baseMint}')">Investigate</button>`:''}</td></tr>`).join('')}
+ </table><p class="muted">${d.attribution} · fetched ${d.fetchedAt}</p></div>`;
+};
+</script></body></html>

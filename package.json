@@ -1,0 +1,1 @@
+{"name":"mintscope","version":"1.0.0","type":"module","description":"Solana token due-diligence agent powered by CoinGecko API","scripts":{"start":"node server.js"},"engines":{"node":">=18"}}
