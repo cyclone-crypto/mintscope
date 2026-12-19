@@ -38,54 +38,63 @@ footer{margin-top:34px;color:var(--muted);font-size:13px;line-height:1.6}
 <script src="agent-client.js"></script>
 <script>
 const $=s=>document.querySelector(s), out=$('#out');
-const fmt=(v,d=2)=>v==null?'—':Number(v).toLocaleString(undefined,{maximumFractionDigits:d});
-const usd=v=>v==null?'—':'$'+fmt(v,v<1?6:0);
+// API/token metadata is attacker-controlled (anyone can mint a token with any name):
+// escape every API string before it reaches innerHTML.
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const MINT_RE_UI=/^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const fmt=(v,d=2)=>v==null||!Number.isFinite(Number(v))?'—':Number(v).toLocaleString(undefined,{maximumFractionDigits:d});
+const usd=v=>v==null||!Number.isFinite(Number(v))?'—':'$'+fmt(v,v<1?6:0);
+const authLabel=v=>v?'ACTIVE':v===null?'revoked':'unknown';
 async function investigate(mint){
+ if(!MINT_RE_UI.test(mint||'')){out.innerHTML='<p class="err">Enter a valid Solana mint address (base58, 32–44 chars).</p>';return;}
  out.innerHTML='<p class="muted">Agent working: CoinGecko onchain → safety info → Solana RPC → scoring…</p>';
  try{
   let d;
   try{ const r=await fetch('/api/investigate?mint='+encodeURIComponent(mint));
+       if(r.status===400){const j=await r.json().catch(()=>({}));const e=new Error(j.error||'Invalid request');e.fatal=true;throw e;}
        if(!r.ok) throw new Error('no server'); d=await r.json(); }
-  catch(e){ d=await investigateClient(mint); }
+  catch(e){ if(e.fatal) throw e; d=await investigateClient(mint); }
   const m=d.metrics, col=d.score>=70?'var(--green)':d.score>=45?'var(--amber)':'var(--red)';
   out.innerHTML=`
   <div class="grid">
-   <div class="card"><div class="muted">${d.token.name} (${d.token.symbol})</div>
-     <div class="big" style="color:${col}">${d.score}<span style="font-size:18px">/100</span></div>
-     <b style="color:${col}">${d.verdict}</b>
+   <div class="card"><div class="muted">${esc(d.token.name)} (${esc(d.token.symbol)})</div>
+     <div class="big" style="color:${col}">${fmt(d.score,0)}<span style="font-size:18px">/100</span></div>
+     <b style="color:${col}">${esc(d.verdict)}</b>
      <p class="muted">Price ${usd(m.priceUsd)} · Liquidity ${usd(m.liquidityUsd)} · 24h volume ${usd(m.volume24hUsd)}<br>
      GT Score ${fmt(m.gtScore,1)} · Holders ${fmt(m.holderCount,0)} · Top-10 ${fmt(m.top10HolderPct,1)}%<br>
-     Mint authority: ${m.mintAuthority?'ACTIVE':'revoked'} · Freeze: ${m.freezeAuthority?'ACTIVE':'revoked'}</p>
-     <p class="mono">${d.mint}</p><p class="muted">${d.dataMode} · Solana slot ${d.slot??'—'}</p></div>
-   <div class="card"><h3>Why this score</h3><table>${d.reasons.map(x=>`<tr><td class="${x.pts>=0?'pos':'neg'}">${x.pts>=0?'+':''}${x.pts}</td><td>${x.why}</td></tr>`).join('')}</table></div>
-   <div class="card"><h3>Agent trace</h3><table>${d.trace.map(t=>`<tr><td>${t.ok?'✅':'⚠️'}</td><td><b>${t.name}</b><br><span class="muted">${t.source} — ${t.detail}</span></td></tr>`).join('')}</table></div>
+     Mint authority: ${authLabel(m.mintAuthority)} · Freeze: ${authLabel(m.freezeAuthority)}</p>
+     <p class="mono">${esc(d.mint)}</p><p class="muted">${esc(d.dataMode)} · Solana slot ${fmt(d.slot,0)}</p></div>
+   <div class="card"><h3>Why this score</h3><table>${d.reasons.map(x=>`<tr><td class="${x.pts>=0?'pos':'neg'}">${x.pts>=0?'+':''}${fmt(x.pts,0)}</td><td>${esc(x.why)}</td></tr>`).join('')}</table></div>
+   <div class="card"><h3>Agent trace</h3><table>${d.trace.map(t=>`<tr><td>${t.ok?'✅':'⚠️'}</td><td><b>${esc(t.name)}</b><br><span class="muted">${esc(t.source)} — ${esc(t.detail)}</span></td></tr>`).join('')}</table></div>
   </div>
   <div class="grid">
    <div class="card"><h3>Evidence ledger</h3><table><tr><th>Fact</th><th>Value</th><th>Source</th></tr>
-   ${d.evidence.map(e=>`<tr><td>${e.label}</td><td>${typeof e.value==='number'?fmt(e.value,4):e.value}</td><td class="muted">${e.source}</td></tr>`).join('')}</table></div>
+   ${d.evidence.map(e=>`<tr><td>${esc(e.label)}</td><td>${typeof e.value==='number'?fmt(e.value,4):esc(e.value??'—')}</td><td class="muted">${esc(e.source)}</td></tr>`).join('')}</table></div>
    <div class="card"><h3>Top pools</h3><table><tr><th>Pool</th><th>Reserve</th><th>24h vol</th><th>24h %</th></tr>
-   ${d.pools.map(p=>`<tr><td>${p.name}<br><span class="mono muted">${p.address}</span></td><td>${usd(p.reserveUsd)}</td><td>${usd(p.volume24hUsd)}</td><td>${fmt(p.priceChange24h,1)}%</td></tr>`).join('')||'<tr><td>No pools</td></tr>'}</table>
-   <h3>Largest token accounts (Solana RPC)</h3><table>${d.topAccounts.map(a=>`<tr><td class="mono">${a.address}</td><td>${fmt(a.pct,2)}%</td></tr>`).join('')}</table></div>
+   ${d.pools.map(p=>`<tr><td>${esc(p.name)}<br><span class="mono muted">${esc(p.address)}</span></td><td>${usd(p.reserveUsd)}</td><td>${usd(p.volume24hUsd)}</td><td>${fmt(p.priceChange24h,1)}%</td></tr>`).join('')||'<tr><td>No pools</td></tr>'}</table>
+   <h3>Largest token accounts (Solana RPC)</h3><table>${d.topAccounts.map(a=>`<tr><td class="mono">${esc(a.address)}</td><td>${fmt(a.pct,2)}%</td></tr>`).join('')}</table></div>
   </div>
   <p><button class="ghost" onclick="copyMemo()">Copy memo (Markdown)</button></p>`;
   window._memo=`# MintScope memo — ${d.token.name} (${d.token.symbol})\nMint: ${d.mint}\nScore: ${d.score}/100 — ${d.verdict}\n`+
    d.reasons.map(x=>`- ${x.pts>=0?'+':''}${x.pts} ${x.why}`).join('\n')+
    `\n\nEvidence:\n`+d.evidence.map(e=>`- ${e.label}: ${e.value} (${e.source})`).join('\n')+
    `\n\n${d.attribution}. ${d.disclaimer}`;
- }catch(e){out.innerHTML='<p class="err">'+e.message+'</p>'}
+ }catch(e){out.innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
 function copyMemo(){navigator.clipboard.writeText(window._memo||'');alert('Memo copied')}
 $('#go').onclick=()=>investigate($('#mint').value.trim());
 document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{$('#mint').value=c.dataset.mint;investigate(c.dataset.mint)});
 $('#scoutBtn').onclick=async()=>{
  out.innerHTML='<p class="muted">Scouting new Solana pools (reserve ≥ $5k, age ≤ 72h)…</p>';
- let d; try{ const r=await fetch('/api/scout'); if(!r.ok) throw 0; d=await r.json(); }
- catch(e){ d=await scoutClient(); }
- out.innerHTML=`<div class="card"><h3>New-pool scout — ${d.count} pools pass filters</h3>
- <table><tr><th>Pool</th><th>Age</th><th>Reserve</th><th>24h vol</th><th>1h %</th><th></th></tr>
- ${d.rows.map(r=>`<tr><td>${r.name}<br><span class="mono muted">${r.baseMint||''}</span></td><td>${fmt(r.ageHours,1)}h</td><td>${usd(r.reserveUsd)}</td><td>${usd(r.volume24hUsd)}</td><td>${fmt(r.priceChange1h,1)}%</td>
- <td>${r.baseMint?`<button class="ghost" onclick="document.querySelector('#mint').value='${r.baseMint}';investigate('${r.baseMint}')">Investigate</button>`:''}</td></tr>`).join('')}
- </table><p class="muted">${d.attribution} · fetched ${d.fetchedAt}</p></div>`;
+ try{
+  let d; try{ const r=await fetch('/api/scout'); if(!r.ok) throw 0; d=await r.json(); }
+  catch(e){ d=await scoutClient(); }
+  out.innerHTML=`<div class="card"><h3>New-pool scout — ${fmt(d.count,0)} pools pass filters</h3>
+  <table><tr><th>Pool</th><th>Age</th><th>Reserve</th><th>24h vol</th><th>1h %</th><th></th></tr>
+  ${d.rows.map(r=>`<tr><td>${esc(r.name)}<br><span class="mono muted">${esc(r.baseMint||'')}</span></td><td>${fmt(r.ageHours,1)}h</td><td>${usd(r.reserveUsd)}</td><td>${usd(r.volume24hUsd)}</td><td>${fmt(r.priceChange1h,1)}%</td>
+  <td>${MINT_RE_UI.test(r.baseMint||'')?`<button class="ghost" onclick="document.querySelector('#mint').value='${esc(r.baseMint)}';investigate('${esc(r.baseMint)}')">Investigate</button>`:''}</td></tr>`).join('')}
+  </table><p class="muted">${esc(d.attribution)} · fetched ${esc(d.fetchedAt)}</p></div>`;
+ }catch(e){out.innerHTML='<p class="err">Scout failed: '+esc(e.message)+'</p>'}
 };
 const q=new URLSearchParams(location.search);
 if(q.get('mint')){$('#mint').value=q.get('mint');investigate(q.get('mint'));}
