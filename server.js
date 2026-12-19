@@ -31,7 +31,16 @@ async function rpc(method, params) {
   if (j.error) throw new Error(`Solana RPC ${method}: ${j.error.message}`);
   return j.result;
 }
-const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+const num = (v) => { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
+// Authority state: address string = active, null = proven revoked, undefined = unknown
+// (RPC read failed / not an SPL mint AND CoinGecko info missing or 'unknown').
+// Unknown must never be reported as revoked or earn score points.
+function authorityState(mintAcct, key, infoVal) {
+  if (mintAcct) return key in mintAcct ? mintAcct[key] : undefined;
+  if (infoVal === 'yes') return 'active (per CoinGecko info)';
+  if (infoVal === 'no') return null;
+  return undefined;
+}
 
 function scoreToken(m) {
   // MintScope's own transparent score (not a CoinGecko field). Every point is explained.
@@ -147,8 +156,8 @@ async function investigate(mint) {
     gtScore: num(info?.gt_score),
     holderCount: info?.holders?.count ?? null,
     top10HolderPct: num(info?.holders?.distribution_percentage?.top_10),
-    mintAuthority: mintAcct ? mintAcct.mintAuthority : (info?.mint_authority === 'yes' ? 'active (per CoinGecko info)' : null),
-    freezeAuthority: mintAcct ? mintAcct.freezeAuthority : (info?.freeze_authority === 'yes' ? 'active (per CoinGecko info)' : null),
+    mintAuthority: authorityState(mintAcct, 'mintAuthority', info?.mint_authority),
+    freezeAuthority: authorityState(mintAcct, 'freezeAuthority', info?.freeze_authority),
     poolCount: poolAttrs.length,
     poolAgeDays: oldestPool ? (Date.now() - Date.parse(oldestPool)) / 86400000 : null,
     buys24h: buys, sells24h: sells,
@@ -166,8 +175,10 @@ async function investigate(mint) {
   ev('GT Score', metrics.gtScore, 'CoinGecko token info gt_score');
   ev('Holders', metrics.holderCount, 'CoinGecko token info holders.count');
   ev('Top-10 holder %', metrics.top10HolderPct, 'CoinGecko token info holders.distribution_percentage');
-  ev('Mint authority', metrics.mintAuthority ?? 'revoked', 'Solana RPC getAccountInfo (mint)');
-  ev('Freeze authority', metrics.freezeAuthority ?? 'revoked', 'Solana RPC getAccountInfo (mint)');
+  ev('Mint authority', metrics.mintAuthority === null ? 'revoked' : metrics.mintAuthority ?? 'unknown',
+    mintAcct ? 'Solana RPC getAccountInfo (mint)' : 'CoinGecko token info mint_authority');
+  ev('Freeze authority', metrics.freezeAuthority === null ? 'revoked' : metrics.freezeAuthority ?? 'unknown',
+    mintAcct ? 'Solana RPC getAccountInfo (mint)' : 'CoinGecko token info freeze_authority');
   ev('24h buys / sells (top pools)', `${buys} / ${sells}`, 'CoinGecko onchain pool transactions.h24');
   if (cgPrice) ev('CoinGecko listed price (USD)', cgPrice.usd, 'CoinGecko /simple/price');
 
@@ -217,7 +228,11 @@ const server = http.createServer(async (req, res) => {
       return json(200, await investigate(mint));
     }
     if (url.pathname === '/api/scout') {
-      return json(200, await scout(Number(url.searchParams.get('minLiquidity') || 5000), Number(url.searchParams.get('maxAgeHours') || 72)));
+      const minLiquidity = url.searchParams.has('minLiquidity') ? Number(url.searchParams.get('minLiquidity')) : 5000;
+      const maxAgeHours = url.searchParams.has('maxAgeHours') ? Number(url.searchParams.get('maxAgeHours')) : 72;
+      if (!Number.isFinite(minLiquidity) || minLiquidity < 0 || !Number.isFinite(maxAgeHours) || maxAgeHours <= 0)
+        return json(400, { error: 'minLiquidity must be a number ≥ 0 and maxAgeHours a number > 0.' });
+      return json(200, await scout(minLiquidity, maxAgeHours));
     }
     const file = url.pathname === '/' ? 'public/index.html' : `public${url.pathname}`;
     const body = await readFile(path.join(root, file));

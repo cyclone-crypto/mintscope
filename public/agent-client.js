@@ -4,7 +4,17 @@
 // No API key is ever embedded here; the Analyst key stays server-side in .env.
 const GT = 'https://api.geckoterminal.com/api/v2';
 const RPC = 'https://solana-rpc.publicnode.com';
-const num = v => (v === null || v === undefined || v === '' ? null : Number(v));
+const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const num = v => { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
+// Authority state: address string = active, null = proven revoked, undefined = unknown
+// (RPC read failed / not an SPL mint AND CoinGecko info missing or 'unknown').
+// Unknown must never be reported as revoked or earn score points.
+function authorityState(mintAcct, key, infoVal) {
+  if (mintAcct) return key in mintAcct ? mintAcct[key] : undefined;
+  if (infoVal === 'yes') return 'active (per CoinGecko info)';
+  if (infoVal === 'no') return null;
+  return undefined;
+}
 async function getJSON(url) {
   const r = await fetch(url, { headers: { accept: 'application/json' } });
   if (!r.ok) throw new Error(r.status + ' ' + url.split('?')[0]);
@@ -57,6 +67,7 @@ function scoreToken(m) {
   return { score, verdict, reasons };
 }
 async function investigateClient(mint) {
+  if (!MINT_RE.test(mint || '')) throw new Error('Enter a valid Solana mint address (base58, 32–44 chars).');
   const evidence = [], trace = [];
   const step = (name, source, ok, detail) => trace.push({ name, source, ok, detail });
   const ev = (label, value, source) => evidence.push({ label, value, source });
@@ -91,8 +102,8 @@ async function investigateClient(mint) {
     volume24hUsd: num(token.volume_usd?.h24), fdvUsd: num(token.fdv_usd),
     gtScore: num(info?.gt_score), holderCount: info?.holders?.count ?? null,
     top10HolderPct: num(info?.holders?.distribution_percentage?.top_10),
-    mintAuthority: mintAcct ? mintAcct.mintAuthority : (info?.mint_authority === 'yes' ? 'active (per CoinGecko info)' : null),
-    freezeAuthority: mintAcct ? mintAcct.freezeAuthority : (info?.freeze_authority === 'yes' ? 'active (per CoinGecko info)' : null),
+    mintAuthority: authorityState(mintAcct, 'mintAuthority', info?.mint_authority),
+    freezeAuthority: authorityState(mintAcct, 'freezeAuthority', info?.freeze_authority),
     poolAgeDays: oldestPool ? (Date.now() - Date.parse(oldestPool)) / 86400000 : null,
     buys24h: buys, sells24h: sells, buySellRatio24h: sells > 0 ? buys / sells : null,
   };
@@ -106,8 +117,10 @@ async function investigateClient(mint) {
   ev('GT Score', metrics.gtScore, 'CoinGecko token info gt_score');
   ev('Holders', metrics.holderCount, 'CoinGecko token info holders.count');
   ev('Top-10 holder %', metrics.top10HolderPct, 'CoinGecko token info holders.distribution_percentage');
-  ev('Mint authority', metrics.mintAuthority ?? 'revoked', 'Solana RPC getAccountInfo (mint)');
-  ev('Freeze authority', metrics.freezeAuthority ?? 'revoked', 'Solana RPC getAccountInfo (mint)');
+  ev('Mint authority', metrics.mintAuthority === null ? 'revoked' : metrics.mintAuthority ?? 'unknown',
+    mintAcct ? 'Solana RPC getAccountInfo (mint)' : 'CoinGecko token info mint_authority');
+  ev('Freeze authority', metrics.freezeAuthority === null ? 'revoked' : metrics.freezeAuthority ?? 'unknown',
+    mintAcct ? 'Solana RPC getAccountInfo (mint)' : 'CoinGecko token info freeze_authority');
   ev('24h buys / sells (top pools)', `${buys} / ${sells}`, 'CoinGecko onchain pool transactions.h24');
   return { mint, dataMode: 'Static demo — GeckoTerminal public API + Solana RPC in your browser (no key embedded)',
     slot, token: { name: token.name, symbol: token.symbol }, metrics, score, verdict, reasons, trace, evidence,
@@ -119,6 +132,8 @@ async function investigateClient(mint) {
     disclaimer: 'MintScope score is computed by this app from the evidence above; it is not a CoinGecko field and not financial advice.' };
 }
 async function scoutClient(minLiquidity = 5000, maxAgeHours = 72) {
+  if (!Number.isFinite(minLiquidity) || minLiquidity < 0 || !Number.isFinite(maxAgeHours) || maxAgeHours <= 0)
+    throw new Error('minLiquidity must be a number ≥ 0 and maxAgeHours a number > 0.');
   const j = await getJSON(`${GT}/networks/solana/new_pools?page=1`);
   const now = Date.now();
   const rows = (j.data || []).map(p => {
