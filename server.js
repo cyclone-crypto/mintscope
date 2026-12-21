@@ -46,6 +46,7 @@ function scoreToken(m) {
   // MintScope's own transparent score (not a CoinGecko field). Every point is explained.
   let score = 50; const reasons = [];
   const add = (pts, why) => { score += pts; reasons.push({ pts, why }); };
+  if (m.isHoneypot === 'yes') add(-30, 'CoinGecko flags this token as a honeypot — sells may be blocked');
   if (m.liquidityUsd != null) {
     if (m.liquidityUsd >= 1_000_000) add(15, 'Deep liquidity (≥ $1M reserve)');
     else if (m.liquidityUsd >= 100_000) add(8, 'Healthy liquidity (≥ $100k reserve)');
@@ -145,7 +146,7 @@ async function investigate(mint) {
   const buys = sumTx('buys'), sells = sumTx('sells');
   const oldestPool = poolAttrs.map((p) => p.pool_created_at).filter(Boolean).sort()[0] || null;
   const supply = mintAcct ? Number(mintAcct.supply) / 10 ** mintAcct.decimals : num(token.normalized_total_supply);
-  const topAccounts = (largest || []).map((a) => ({ address: a.address, amount: a.uiAmount, pct: supply ? (a.uiAmount / supply) * 100 : null }));
+  const topAccounts = (largest || []).map((a) => ({ address: a.address, amount: a.uiAmount, pct: supply > 0 && Number.isFinite(a.uiAmount) ? (a.uiAmount / supply) * 100 : null }));
 
   const metrics = {
     priceUsd: num(token.price_usd),
@@ -154,7 +155,8 @@ async function investigate(mint) {
     fdvUsd: num(token.fdv_usd),
     marketCapUsd: num(token.market_cap_usd),
     gtScore: num(info?.gt_score),
-    holderCount: info?.holders?.count ?? null,
+    isHoneypot: ['yes','no'].includes(info?.is_honeypot) ? info.is_honeypot : 'unknown',
+    holderCount: num(info?.holders?.count),
     top10HolderPct: num(info?.holders?.distribution_percentage?.top_10),
     mintAuthority: authorityState(mintAcct, 'mintAuthority', info?.mint_authority),
     freezeAuthority: authorityState(mintAcct, 'freezeAuthority', info?.freeze_authority),
@@ -173,6 +175,7 @@ async function investigate(mint) {
   ev('Liquidity reserve (USD)', metrics.liquidityUsd, 'CoinGecko onchain total_reserve_in_usd');
   ev('24h volume (USD)', metrics.volume24hUsd, 'CoinGecko onchain volume_usd.h24');
   ev('GT Score', metrics.gtScore, 'CoinGecko token info gt_score');
+  ev('Honeypot flag', metrics.isHoneypot, 'CoinGecko token info is_honeypot');
   ev('Holders', metrics.holderCount, 'CoinGecko token info holders.count');
   ev('Top-10 holder %', metrics.top10HolderPct, 'CoinGecko token info holders.distribution_percentage');
   ev('Mint authority', metrics.mintAuthority === null ? 'revoked' : metrics.mintAuthority ?? 'unknown',
@@ -198,11 +201,25 @@ async function investigate(mint) {
 }
 
 async function scout(minLiquidity = 5000, maxAgeHours = 72) {
-  const j = await getJSON(`${GT}/networks/solana/new_pools?page=1`);
+  // new_pools page 1 is only the newest ~20 pools (about a minute of launches),
+  // so it can never surface pools hours old. Scan the volume-sorted pool list
+  // instead: young pools holding real liquidity rank there. Label the scan
+  // size honestly — this is a sample of active pools, not every new pool.
+  const seen = new Set(); const all = [];
+  for (let page = 1; page <= 5; page++) {
+    if (page > 1) await new Promise((r) => setTimeout(r, 700)); // public-API rate limit
+    let j;
+    try { j = await getJSON(`${GT}/networks/solana/pools?page=${page}&sort=h24_volume_usd_desc`); }
+    catch (e) { if (page === 1) throw e; break; } // partial scan still useful
+    for (const p of j.data || []) {
+      if (seen.has(p.attributes.address)) continue;
+      seen.add(p.attributes.address); all.push(p);
+    }
+  }
   const now = Date.now();
-  const rows = (j.data || []).map((p) => {
+  const rows = all.map((p) => {
     const a = p.attributes;
-    const baseMint = p.relationships?.base_token?.data?.id?.replace('solana_', '') || null;
+    const baseMint = p.relationships?.base_token?.data?.id?.replace(/^solana_/, '') || null;
     return {
       name: a.name, pool: a.address, baseMint,
       createdAt: a.pool_created_at,
@@ -211,10 +228,10 @@ async function scout(minLiquidity = 5000, maxAgeHours = 72) {
       fdvUsd: num(a.fdv_usd), priceChange1h: num(a.price_change_percentage?.h1),
       buys1h: a.transactions?.h1?.buys ?? null, sells1h: a.transactions?.h1?.sells ?? null,
     };
-  }).filter((r) => r.reserveUsd >= minLiquidity && r.ageHours <= maxAgeHours)
+  }).filter((r) => r.reserveUsd != null && r.reserveUsd >= minLiquidity && r.ageHours >= 0 && r.ageHours <= maxAgeHours)
     .sort((a, b) => b.reserveUsd - a.reserveUsd);
-  return { fetchedAt: new Date().toISOString(), filters: { minLiquidity, maxAgeHours }, count: rows.length, rows,
-    attribution: 'Data by CoinGecko API (GeckoTerminal new_pools)' };
+  return { fetchedAt: new Date().toISOString(), filters: { minLiquidity, maxAgeHours }, scanned: all.length, count: rows.length, rows,
+    attribution: 'Data by CoinGecko API (GeckoTerminal pools, 24h-volume sorted)' };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -234,12 +251,18 @@ const server = http.createServer(async (req, res) => {
         return json(400, { error: 'minLiquidity must be a number ≥ 0 and maxAgeHours a number > 0.' });
       return json(200, await scout(minLiquidity, maxAgeHours));
     }
-    const file = url.pathname === '/' ? 'public/index.html' : `public${url.pathname}`;
-    const body = await readFile(path.join(root, file));
-    res.writeHead(200, { 'content-type': file.endsWith('.html') ? 'text/html' : file.endsWith('.js') ? 'text/javascript' : 'application/octet-stream' });
+    let pathname;
+    try { pathname = decodeURIComponent(url.pathname); } catch { return json(400, { error: 'bad request' }); }
+    if (pathname === '/') pathname = '/index.html';
+    const publicDir = path.join(root, 'public');
+    const file = path.resolve(publicDir, '.' + pathname);
+    if (file !== publicDir && !file.startsWith(publicDir + path.sep)) return json(403, { error: 'forbidden' });
+    let body;
+    try { body = await readFile(file); } catch { return json(404, { error: 'not found' }); }
+    res.writeHead(200, { 'content-type': file.endsWith('.html') ? 'text/html' : file.endsWith('.js') ? 'text/javascript' : file.endsWith('.png') ? 'image/png' : 'application/octet-stream' });
     return res.end(body);
   } catch (e) {
-    return json(e.code === 'ENOENT' ? 404 : 502, { error: e.message });
+    return json(502, { error: e.message });
   }
 });
 server.listen(PORT, () => console.log(`MintScope on http://localhost:${PORT} (${CG_KEY ? 'CoinGecko Pro' : 'public data mode'})`));

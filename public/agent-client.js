@@ -16,13 +16,13 @@ function authorityState(mintAcct, key, infoVal) {
   return undefined;
 }
 async function getJSON(url) {
-  const r = await fetch(url, { headers: { accept: 'application/json' } });
+  const r = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
   if (!r.ok) throw new Error(r.status + ' ' + url.split('?')[0]);
   return r.json();
 }
 async function rpc(method, params) {
   const r = await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: AbortSignal.timeout(20000) });
   const j = await r.json();
   if (j.error) throw new Error('Solana RPC ' + method + ': ' + j.error.message);
   return j.result;
@@ -30,6 +30,7 @@ async function rpc(method, params) {
 function scoreToken(m) {
   let score = 50; const reasons = [];
   const add = (pts, why) => { score += pts; reasons.push({ pts, why }); };
+  if (m.isHoneypot === 'yes') add(-30, 'CoinGecko flags this token as a honeypot — sells may be blocked');
   if (m.liquidityUsd != null) {
     if (m.liquidityUsd >= 1e6) add(15, 'Deep liquidity (≥ $1M reserve)');
     else if (m.liquidityUsd >= 1e5) add(8, 'Healthy liquidity (≥ $100k reserve)');
@@ -100,7 +101,8 @@ async function investigateClient(mint) {
   const metrics = {
     priceUsd: num(token.price_usd), liquidityUsd: num(token.total_reserve_in_usd),
     volume24hUsd: num(token.volume_usd?.h24), fdvUsd: num(token.fdv_usd),
-    gtScore: num(info?.gt_score), holderCount: info?.holders?.count ?? null,
+    gtScore: num(info?.gt_score),
+    isHoneypot: ['yes','no'].includes(info?.is_honeypot) ? info.is_honeypot : 'unknown', holderCount: num(info?.holders?.count),
     top10HolderPct: num(info?.holders?.distribution_percentage?.top_10),
     mintAuthority: authorityState(mintAcct, 'mintAuthority', info?.mint_authority),
     freezeAuthority: authorityState(mintAcct, 'freezeAuthority', info?.freeze_authority),
@@ -115,6 +117,7 @@ async function investigateClient(mint) {
   ev('Liquidity reserve (USD)', metrics.liquidityUsd, 'CoinGecko onchain total_reserve_in_usd');
   ev('24h volume (USD)', metrics.volume24hUsd, 'CoinGecko onchain volume_usd.h24');
   ev('GT Score', metrics.gtScore, 'CoinGecko token info gt_score');
+  ev('Honeypot flag', metrics.isHoneypot, 'CoinGecko token info is_honeypot');
   ev('Holders', metrics.holderCount, 'CoinGecko token info holders.count');
   ev('Top-10 holder %', metrics.top10HolderPct, 'CoinGecko token info holders.distribution_percentage');
   ev('Mint authority', metrics.mintAuthority === null ? 'revoked' : metrics.mintAuthority ?? 'unknown',
@@ -127,24 +130,36 @@ async function investigateClient(mint) {
     pools: poolAttrs.slice(0, 5).map(p => ({ name: p.name, address: p.address,
       reserveUsd: num(p.reserve_in_usd), volume24hUsd: num(p.volume_usd?.h24),
       priceChange24h: num(p.price_change_percentage?.h24) })),
-    topAccounts: (largest || []).slice(0, 5).map(a => ({ address: a.address, pct: supply ? (a.uiAmount / supply) * 100 : null })),
+    topAccounts: (largest || []).slice(0, 5).map(a => ({ address: a.address, pct: supply > 0 && Number.isFinite(a.uiAmount) ? (a.uiAmount / supply) * 100 : null })),
     attribution: 'Data by CoinGecko API · Solana mainnet RPC',
     disclaimer: 'MintScope score is computed by this app from the evidence above; it is not a CoinGecko field and not financial advice.' };
 }
 async function scoutClient(minLiquidity = 5000, maxAgeHours = 72) {
   if (!Number.isFinite(minLiquidity) || minLiquidity < 0 || !Number.isFinite(maxAgeHours) || maxAgeHours <= 0)
-    throw new Error('minLiquidity must be a number ≥ 0 and maxAgeHours a number > 0.');
-  const j = await getJSON(`${GT}/networks/solana/new_pools?page=1`);
+    throw new Error('minLiquidity must be a number \u2265 0 and maxAgeHours a number > 0.');
+  // new_pools page 1 is only the newest ~20 pools (about a minute of launches);
+  // scan the volume-sorted pool list so pools hours old can surface.
+  const seen = new Set(), all = [];
+  for (let page = 1; page <= 5; page++) {
+    if (page > 1) await new Promise((r) => setTimeout(r, 700)); // public-API rate limit
+    let j;
+    try { j = await getJSON(`${GT}/networks/solana/pools?page=${page}&sort=h24_volume_usd_desc`); }
+    catch (e) { if (page === 1) throw e; break; }
+    for (const p of j.data || []) {
+      if (seen.has(p.attributes.address)) continue;
+      seen.add(p.attributes.address); all.push(p);
+    }
+  }
   const now = Date.now();
-  const rows = (j.data || []).map(p => {
+  const rows = all.map(p => {
     const a = p.attributes;
     return { name: a.name, pool: a.address,
-      baseMint: p.relationships?.base_token?.data?.id?.replace('solana_', '') || null,
+      baseMint: p.relationships?.base_token?.data?.id?.replace(/^solana_/, '') || null,
       ageHours: (now - Date.parse(a.pool_created_at)) / 3600000,
       reserveUsd: num(a.reserve_in_usd), volume24hUsd: num(a.volume_usd?.h24),
       priceChange1h: num(a.price_change_percentage?.h1) };
-  }).filter(r => r.reserveUsd >= minLiquidity && r.ageHours <= maxAgeHours)
+  }).filter(r => r.reserveUsd != null && r.reserveUsd >= minLiquidity && r.ageHours >= 0 && r.ageHours <= maxAgeHours)
     .sort((a, b) => b.reserveUsd - a.reserveUsd);
-  return { fetchedAt: new Date().toISOString(), count: rows.length, rows,
-    attribution: 'Data by CoinGecko API (GeckoTerminal new_pools)' };
+  return { fetchedAt: new Date().toISOString(), scanned: all.length, count: rows.length, rows,
+    attribution: 'Data by CoinGecko API (GeckoTerminal pools, 24h-volume sorted)' };
 }
