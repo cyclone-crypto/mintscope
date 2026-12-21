@@ -42,8 +42,12 @@ const $=s=>document.querySelector(s), out=$('#out');
 // escape every API string before it reaches innerHTML.
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const MINT_RE_UI=/^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
-const fmt=(v,d=2)=>v==null||!Number.isFinite(Number(v))?'—':Number(v).toLocaleString(undefined,{maximumFractionDigits:d});
-const usd=v=>v==null||!Number.isFinite(Number(v))?'—':'$'+fmt(v,v<1?6:0);
+// Small prices (memecoins at 1e-7) need significant digits, not fixed decimals,
+// or they render as $0.000002 / 0 and misstate the price by orders of magnitude.
+const fmt=(v,d=2)=>{if(v==null||!Number.isFinite(Number(v)))return'—';const n=Number(v);
+ if(n!==0&&Math.abs(n)<0.01)return n.toPrecision(3);
+ return n.toLocaleString(undefined,{maximumFractionDigits:d});};
+const usd=v=>v==null||!Number.isFinite(Number(v))?'—':'$'+fmt(v,Math.abs(v)<1?6:0);
 const authLabel=v=>v?'ACTIVE':v===null?'revoked':'unknown';
 async function investigate(mint){
  if(!MINT_RE_UI.test(mint||'')){out.innerHTML='<p class="err">Enter a valid Solana mint address (base58, 32–44 chars).</p>';return;}
@@ -81,7 +85,13 @@ async function investigate(mint){
    `\n\n${d.attribution}. ${d.disclaimer}`;
  }catch(e){out.innerHTML='<p class="err">'+esc(e.message)+'</p>'}
 }
-function copyMemo(){navigator.clipboard.writeText(window._memo||'');alert('Memo copied')}
+async function copyMemo(){
+ try{await navigator.clipboard.writeText(window._memo||'');alert('Memo copied');}
+ catch{ // clipboard API unavailable/denied: textarea fallback
+  try{const ta=document.createElement('textarea');ta.value=window._memo||'';
+   ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();
+   const ok=document.execCommand('copy');ta.remove();alert(ok?'Memo copied':'Copy failed — clipboard unavailable');}
+  catch{alert('Copy failed — clipboard unavailable');}}}
 $('#go').onclick=()=>investigate($('#mint').value.trim());
 document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{$('#mint').value=c.dataset.mint;investigate(c.dataset.mint)});
 $('#scoutBtn').onclick=async()=>{
@@ -89,7 +99,7 @@ $('#scoutBtn').onclick=async()=>{
  try{
   let d; try{ const r=await fetch('/api/scout'); if(!r.ok) throw 0; d=await r.json(); }
   catch(e){ d=await scoutClient(); }
-  out.innerHTML=`<div class="card"><h3>New-pool scout — ${fmt(d.count,0)} pools pass filters</h3>
+  out.innerHTML=`<div class="card"><h3>New-pool scout — ${fmt(d.count,0)} pools pass filters (scanned ${fmt(d.scanned,0)} most active pools)</h3>
   <table><tr><th>Pool</th><th>Age</th><th>Reserve</th><th>24h vol</th><th>1h %</th><th></th></tr>
   ${d.rows.map(r=>`<tr><td>${esc(r.name)}<br><span class="mono muted">${esc(r.baseMint||'')}</span></td><td>${fmt(r.ageHours,1)}h</td><td>${usd(r.reserveUsd)}</td><td>${usd(r.volume24hUsd)}</td><td>${fmt(r.priceChange1h,1)}%</td>
   <td>${MINT_RE_UI.test(r.baseMint||'')?`<button class="ghost" onclick="document.querySelector('#mint').value='${esc(r.baseMint)}';investigate('${esc(r.baseMint)}')">Investigate</button>`:''}</td></tr>`).join('')}
